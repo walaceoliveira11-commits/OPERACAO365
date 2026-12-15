@@ -370,8 +370,8 @@ const CONFIG = {
   // Em usuario.github.io/repositorio, dono e repositório são detectados sozinhos.
   github: {
     owner: "",                               // detectado sozinho em usuario.github.io
-    repoSite: "OPERA-O-365",                 // repositório do SITE oficial (aprovações/pagamentos — só o admin)
-    repoDados: "OPERA-O-365-DIAS",           // repositório SÓ dos dados dos participantes
+    repoSite: "operacao365",                 // repositório do SITE oficial (aprovações/pagamentos — só o admin)
+    repoDados: "operacao365-dados",          // repositório SÓ dos dados dos participantes
     branch: "main",
     arquivo: "etapa01.json",                 // cadastros, atividades e presenças (repo de dados)
     arquivoAprovacoes: "aprovacoes-etapa01.json" // pagos/aprovados (repo do site — só o admin grava)
@@ -529,6 +529,8 @@ async function gravarEm(A, tok, norm, vz, depois, alterar, mensagem){
       if (sha) body.sha = sha;
       const r = await fetch(urlApi(A), { method:"PUT", headers: {...cab(tok), "Content-Type":"application/json"}, body: JSON.stringify(body) });
       if (r.ok){ depois(json); return res; }
+      if (r.status === 409){ let msg = ""; try { msg = (await r.json()).message || ""; } catch(e){}
+        if (/empty/i.test(msg)) throw new Error(`O repositório ${A.repo} está vazio. No GitHub, adicione um arquivo README nele e tente de novo.`); }
       if (r.status === 409 || r.status === 422){ await new Promise(ok => setTimeout(ok, 400 + Math.random()*800)); continue; }
       if (r.status === 401) throw Object.assign(new Error("Código de acesso inválido ou vencido."), { codigo:401 });
       if (r.status === 403 || r.status === 404) throw new Error(`Este código não tem permissão para gravar no repositório ${A.repo} (erro ${r.status}).`);
@@ -564,6 +566,7 @@ async function garantirChave(campoId){
   if (token() || tokenAdm()) return;
   const t = ($(campoId).value || "").trim();
   if (!t) throw new Error("Cole o código de acesso enviado pela organização.");
+  if (!/^(github_pat_|ghp_)/.test(t)) throw new Error("Isso não parece o código de acesso. Ele começa com github_pat_. Copie de novo, inteiro.");
   if (!CONFIGURADO) throw new Error("O app precisa estar publicado no GitHub Pages para gravar.");
   let r;
   try { r = await fetch(`https://api.github.com/repos/${GH.owner}/${GH.repoDados}`, { headers: cab(t) }); }
@@ -762,7 +765,8 @@ function renderAdmin(){
   const nPagos = pagos().length;
   const tams = CONFIG.tamanhos.map(s => `${s}: ${pagos().filter(p=>p.tamanho===s).length}`).join(" · ");
   const st = s => ["confirmado","espera","cancelado"].map(o => `<option ${o===(s||"confirmado")?"selected":""}>${o}</option>`).join("");
-  $("msgAdmin").innerHTML = semAdm ? `<div class="aviso">Para marcar pagamentos e aprovações, salve o <b>código do administrador</b>.</div>` : ($("msgAdmin").innerHTML.includes("Para marcar") ? "" : $("msgAdmin").innerHTML);
+  if (semAdm && !$("msgAdmin").innerHTML) $("msgAdmin").innerHTML = `<div class="aviso">Para marcar pagamentos e aprovações, salve o <b>código do administrador</b>.</div>`;
+  if (!semAdm && $("msgAdmin").innerHTML.includes("Para marcar")) $("msgAdmin").innerHTML = "";
   $("listaAdmin").innerHTML = lista.length ? `<p class="muted">${ativos().length} cadastros · ${nPagos} pagos (com kit) · ${liberados().length - nPagos} sem kit · ${moeda(nPagos*CONFIG.valorInscricao)} arrecadados<br>Abadás (pagos): ${tams}</p><table class="lista-admin"><thead><tr><th>Nº / Nome</th><th>Status</th><th class="num">Pago<br><span style="font-weight:400;text-transform:none">com kit</span></th><th class="num">Aprovado<br><span style="font-weight:400;text-transform:none">sem kit</span></th></tr></thead><tbody>` +
     lista.map(p => `<tr><td><b>${String(p.numero||"").padStart(3,"0")}</b> ${esc(p.apelido)}<br><span class="muted">${esc(p.nome)}${p.idade?" · "+esc(p.idade)+" anos":""} · ${p.opcao === "semkit" ? "<b>sem kit</b>" : "com kit · camisa " + esc(p.tamanho||"–")}</span></td>
       <td><select data-status="${esc(p.id)}" ${semAdm?"disabled":""} style="font-size:14px;padding:6px">${st(p.status)}</select></td>
@@ -1018,12 +1022,15 @@ $("menu").onclick = e => {
   $("btnSalvarChaveAdm").onclick = () => comBotao("btnSalvarChaveAdm", async () => {
     const t = ($("aCodigo").value || "").trim();
     if (!t) return aviso("msgAdmin","Cole o código do administrador.");
+    if (!/^(github_pat_|ghp_)/.test(t)) return aviso("msgAdmin","Isso não parece um código do GitHub. O código começa com <b>github_pat_</b>. Copie de novo, inteiro.");
     try {
-      const r = await fetch(`https://api.github.com/repos/${GH.owner}/${GH.repoSite}/contents/index.html?ref=${GH.branch}`, { headers: cab(t) });
-      if (r.status === 401) return aviso("msgAdmin","Código não reconhecido (erro 401). Confira se copiou inteiro.");
-      if (!r.ok) return aviso("msgAdmin",`Este código não tem acesso ao repositório ${esc(GH.repoSite)} (erro ${r.status}). Use o código do administrador, não o do grupo.`);
-      store.set(KADM, t); $("aCodigo").value = ""; mostrarCamposChave(); aviso("msgAdmin","Código do administrador salvo neste aparelho.","ok"); carregar();
-    } catch(e){ aviso("msgAdmin","Sem conexão com o GitHub."); }
+      // teste real: grava o arquivo de aprovações no repositório do site (só o código do ADM consegue)
+      await gravarEm(ALVO_ADM, t, normalAdm, () => ({}), j => {}, j => { j._ultimoTesteAdm = new Date().toISOString(); }, "Teste de acesso do administrador");
+      store.set(KADM, t); $("aCodigo").value = ""; mostrarCamposChave(); aviso("msgAdmin","Código do administrador salvo neste aparelho. ✔","ok"); carregar();
+    } catch(e){
+      aviso("msgAdmin", e.codigo === 401 ? "Código não reconhecido pelo GitHub (erro 401). Ele pode ter sido regenerado, excluído ou copiado pela metade."
+        : `Não foi possível gravar com este código: ${esc(e.message)} Confira se você colou o código do <b>ADM</b> (não o do grupo) e se ele tem o repositório ${esc(GH.repoSite)} com "Contents: Read and write".`);
+    }
   });
   $("btnEsquecer").onclick = () => { if (confirm("Esquecer os códigos neste aparelho?")){ store.del(KADM); store.del(KTOK); mostrarCamposChave(); tudo(); } };
   const salvarAdm = async (fn, msg) => { try { await gravarAdm(fn, msg); aviso("msgAdmin","Salvo.","ok"); } catch(e){ aviso("msgAdmin", esc(e.message)); tudo(); } };
